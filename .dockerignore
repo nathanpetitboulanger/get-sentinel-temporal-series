@@ -1,0 +1,10 @@
+.venv
+__pycache__
+.git
+data
+input
+output
+*.zarr
+.python-version
+Dockerfile
+.dockerignore
