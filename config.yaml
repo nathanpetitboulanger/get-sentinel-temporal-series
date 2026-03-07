@@ -9,5 +9,5 @@ collection: "sentinel-2-l2a"
 
 # Dask configuration
 dask:
-  threads_per_worker: 4
-  n_workers: 4
+  threads_per_worker: 16
+  n_workers: 2
