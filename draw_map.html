@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html>
+<head>
+    
+    <meta http-equiv="content-type" content="text/html; charset=UTF-8" />
+    <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.3/dist/leaflet.js"></script>
+    <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.2/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/Leaflet.awesome-markers/2.0.2/leaflet.awesome-markers.js"></script>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.3/dist/leaflet.css"/>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.2/dist/css/bootstrap.min.css"/>
+    <link rel="stylesheet" href="https://netdna.bootstrapcdn.com/bootstrap/3.0.0/css/bootstrap-glyphicons.css"/>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.2.0/css/all.min.css"/>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/Leaflet.awesome-markers/2.0.2/leaflet.awesome-markers.css"/>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/python-visualization/folium/folium/templates/leaflet.awesome.rotate.min.css"/>
+    
+            <meta name="viewport" content="width=device-width,
+                initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+            <style>
+                #map_20124c859a962b2e3e42a914579003a3 {
+                    position: relative;
+                    width: 100.0%;
+                    height: 100.0%;
+                    left: 0.0%;
+                    top: 0.0%;
+                }
+                .leaflet-container { font-size: 1rem; }
+            </style>
+
+            <style>html, body {
+                width: 100%;
+                height: 100%;
+                margin: 0;
+                padding: 0;
+            }
+            </style>
+
+            <style>#map {
+                position:absolute;
+                top:0;
+                bottom:0;
+                right:0;
+                left:0;
+                }
+            </style>
+
+            <script>
+                L_NO_TOUCH = false;
+                L_DISABLE_3D = false;
+            </script>
+
+        
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet.draw/1.0.2/leaflet.draw.js"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet.draw/1.0.2/leaflet.draw.css"/>
+</head>
+<body>
+    
+    
+        <script>
+        window.addEventListener('load', function() {
+            // On cherche l'objet map de leaflet dans le scope global
+            var map_element = document.querySelector('.folium-map');
+            var map_id = map_element.id;
+            var map = window[map_id];
+            
+            map.on('draw:created', function (e) {
+                var type = e.layerType,
+                    layer = e.layer;
+                
+                var data = layer.toGeoJSON();
+                var collection = {
+                    "type": "FeatureCollection",
+                    "features": [data]
+                };
+                
+                console.log("Envoi de la géométrie au serveur Python...");
+                
+                fetch('http://127.0.0.1:5000/save', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(collection)
+                })
+                .then(response => response.json())
+                .then(result => {
+                    alert("Succès : Parcelle enregistrée dans le dossier input/ !\nVous pouvez maintenant fermer cet onglet.");
+                })
+                .catch(error => {
+                    console.error('Erreur:', error);
+                    alert("Erreur lors de l'envoi à Python. Vérifiez le terminal.");
+                });
+            });
+        });
+        </script>
+        
+    
+            <div class="folium-map" id="map_20124c859a962b2e3e42a914579003a3" ></div>
+        
+    
+            
+            <style>
+                #export {
+                    position: absolute;
+                    top: 5px;
+                    right: 10px;
+                    z-index: 999;
+                    background: white;
+                    color: black;
+                    padding: 6px;
+                    border-radius: 4px;
+                    font-family: 'Helvetica Neue';
+                    cursor: pointer;
+                    font-size: 12px;
+                    text-decoration: none;
+                    top: 90px;
+                }
+            </style>
+            <a href='#' id='export'>Export</a>
+            
+        
+</body>
+<script>
+    
+    
+            var map_20124c859a962b2e3e42a914579003a3 = L.map(
+                "map_20124c859a962b2e3e42a914579003a3",
+                {
+                    center: [43.6, 1.44],
+                    crs: L.CRS.EPSG3857,
+                    ...{
+  "zoom": 12,
+  "zoomControl": true,
+  "preferCanvas": false,
+}
+
+                }
+            );
+
+            
+
+        
+    
+            var tile_layer_776013c388ea146fbe450be00935e8d3 = L.tileLayer(
+                "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+                {
+  "minZoom": 0,
+  "maxZoom": 19,
+  "maxNativeZoom": 19,
+  "noWrap": false,
+  "attribution": "\u0026copy; \u003ca href=\"https://www.openstreetmap.org/copyright\"\u003eOpenStreetMap\u003c/a\u003e contributors",
+  "subdomains": "abc",
+  "detectRetina": false,
+  "tms": false,
+  "opacity": 1,
+}
+
+            );
+        
+    
+            tile_layer_776013c388ea146fbe450be00935e8d3.addTo(map_20124c859a962b2e3e42a914579003a3);
+        
+    
+            var tile_layer_bc2a3a6c91700a81187334d97acce68e = L.tileLayer(
+                "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+                {
+  "minZoom": 0,
+  "maxZoom": 18,
+  "maxNativeZoom": 18,
+  "noWrap": false,
+  "attribution": "Esri",
+  "subdomains": "abc",
+  "detectRetina": false,
+  "tms": false,
+  "opacity": 1,
+}
+
+            );
+        
+    
+            tile_layer_bc2a3a6c91700a81187334d97acce68e.addTo(map_20124c859a962b2e3e42a914579003a3);
+        
+    
+            var options = {
+              position: "topleft",
+              draw: {"circle": false, "circlemarker": false, "marker": false, "polygon": true, "polyline": false, "rectangle": true},
+              edit: {},
+            }
+                // FeatureGroup is to store editable layers.
+                var drawnItems_draw_control_fd41588e294be9061fd2caf4764e37fa =
+                    new L.featureGroup().addTo(
+                        map_20124c859a962b2e3e42a914579003a3
+                    );
+
+            options.edit.featureGroup = drawnItems_draw_control_fd41588e294be9061fd2caf4764e37fa;
+            var draw_control_fd41588e294be9061fd2caf4764e37fa = new L.Control.Draw(
+                options
+            ).addTo( map_20124c859a962b2e3e42a914579003a3 );
+            map_20124c859a962b2e3e42a914579003a3.on(L.Draw.Event.CREATED, function(e) {
+                var layer = e.layer,
+                    type = e.layerType;
+                var coords = JSON.stringify(layer.toGeoJSON());
+                layer.on('click', function() {
+                    alert(coords);
+                    console.log(coords);
+                });
+                drawnItems_draw_control_fd41588e294be9061fd2caf4764e37fa.addLayer(layer);
+            });
+            map_20124c859a962b2e3e42a914579003a3.on('draw:created', function(e) {
+                drawnItems_draw_control_fd41588e294be9061fd2caf4764e37fa.addLayer(e.layer);
+            });
+
+            
+            document.getElementById('export').onclick = function(e) {
+                var data = drawnItems_draw_control_fd41588e294be9061fd2caf4764e37fa.toGeoJSON();
+                var convertedData = 'text/json;charset=utf-8,'
+                    + encodeURIComponent(JSON.stringify(data));
+                document.getElementById('export').setAttribute(
+                    'href', 'data:' + convertedData
+                );
+                document.getElementById('export').setAttribute(
+                    'download', "ma_parcelle_back_up.geojson"
+                );
+            }
+            
+        
+</script>
+</html>

@@ -1,49 +1,60 @@
-import pandas as pd
+import argparse
 from pathlib import Path
 from src.config import load_config
-from src.processing import SentinelProcessor
+from src.processor import SentinelProcessor
+from src.data_manager import DataManager
+from src.visualization import Visualizer
+from src.interactive_map import MapDrawer
 
-
-def main() -> None:
-    """
-    Script principal de traitement des données Sentinel-2 en POO.
-    """
-    # 1. Chargement de la configuration
+def main():
+    parser = argparse.ArgumentParser(description="Sat-Sentinel : Pipeline de traitement Sentinel-2")
+    parser.add_argument("action", choices=["fetch", "draw", "app", "process", "plot", "full"], help="Action à réaliser")
+    parser.add_argument("--place", default="Beauvais, France", help="Lieu pour fetch OSM ou centrer la carte")
+    parser.add_argument("--dates", default="2023-01-01_2023-12-31", help="Plage de dates YYYY-MM-DD_YYYY-MM-DD")
+    parser.add_argument("--zarr", default="output/cube.zarr", help="Chemin du cube Zarr")
+    parser.add_argument("--file", help="Chemin vers le fichier GeoJSON à importer (ex: ~/Downloads/ma_parcelle_perso.geojson)")
+    
+    args = parser.parse_args()
     config = load_config()
+    
+    if args.action == "fetch":
+        DataManager.fetch_osm_parcels(args.place, args.dates)
+        
+    elif args.action == "draw":
+        drawer = MapDrawer(args.dates)
+        drawer.run()
+        
+    elif args.action == "app":
+        import os
+        import sys
+        print("Lancement de l'interface Streamlit...")
+        # On remplace le processus actuel par streamlit pour éviter les conflits de contexte
+        cmd = ["streamlit", "run", "src/app.py"]
+        os.execvp("streamlit", cmd)
+        
+    elif args.action == "process":
+        processor = SentinelProcessor(config)
+        folder = Path(f"input/{args.dates}")
+        if Path(args.zarr).suffix == ".zarr":
+            processor.process_to_zarr(folder, Path(args.zarr))
+        else:
+            # Mode Parquet par défaut si pas suffixe .zarr
+            processor.process_date_folder(folder)
+        processor.close()
+        
+    elif args.action == "plot":
+        output_img = Path(args.zarr).with_suffix(".png")
+        # Titre dynamique : soit le lieu précisé, soit le nom du fichier
+        title = args.place if args.place != "Beauvais, France" else f"Analyse : {Path(args.zarr).stem}"
+        Visualizer.plot_ndvi(args.zarr, str(output_img), title)
 
-    # 2. Initialisation du processeur (moteur de calcul)
-    # L'objet SentinelProcessor gère lui-même son client Dask.
-    processor = SentinelProcessor(config)
-
-    input_dir = Path("input")
-    output_dir = Path("output")
-    output_dir.mkdir(exist_ok=True)
-
-    all_dfs = []
-
-    # 3. Parcours des dossiers de dates
-    for date_folder in input_dir.iterdir():
-        if date_folder.is_dir():
-            print(f"--- Traitement du dossier : {date_folder.name} ---")
-            results = processor.process_date_folder(date_folder)
-            if results:
-                all_dfs.extend(results)
-
-    # 4. Fusion des résultats et sauvegarde
-    if all_dfs:
-        final_df = pd.concat(all_dfs, ignore_index=True)
-        # On ne garde que les dates où au moins un indice est présent
-        final_df = final_df.dropna(subset=config["indices"], how="all")
-
-        output_path = output_dir / "sentinel_time_series.parquet"
-        final_df.to_parquet(output_path, index=False)
-        print(f"Succès ! Résultats sauvegardés dans : {output_path}")
-    else:
-        print("Aucune donnée n'a pu être traitée.")
-
-    # 5. Nettoyage final
-    processor.close()
-
+    elif args.action == "full":
+        # Enchaînement complet
+        DataManager.fetch_osm_parcels(args.place, args.dates)
+        processor = SentinelProcessor(config)
+        processor.process_to_zarr(Path(f"input/{args.dates}"), Path(args.zarr))
+        processor.close()
+        Visualizer.plot_ndvi(args.zarr, str(Path(args.zarr).with_suffix(".png")))
 
 if __name__ == "__main__":
     main()

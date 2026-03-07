@@ -38,26 +38,33 @@ class SentinelProcessor:
             f"Moteur SentinelProcessor prêt. Dashboard Dask : {self.client.dashboard_link}"
         )
 
-    def _calculate_indices(self, ds: xr.Dataset) -> xr.Dataset:
+    def _calculate_indices(self, ds: xr.DataArray) -> xr.Dataset:
         """
         Calcule les indices NDVI/NDWI de manière robuste.
         """
         res = {}
-        bands = ds.band.values.tolist()
+        # ds est ici le DataArray (stack) avec une dimension 'band'
+        available_bands = ds.band.values.tolist()
 
-        if "NDVI" in self.indices and "nir" in bands and "red" in bands:
+        if "NDVI" in self.indices and "nir" in available_bands and "red" in available_bands:
             nir = ds.sel(band="nir")
             red = ds.sel(band="red")
             denom = nir + red
-            res["NDVI"] = xr.where(denom != 0, (nir - red) / denom, np.nan)
+            res["NDVI"] = xr.where(denom > 1e-6, (nir - red) / denom, np.nan)
 
-        if "NDWI" in self.indices and "green" in bands and "nir" in bands:
+        if "NDWI" in self.indices and "green" in available_bands and "nir" in available_bands:
             green = ds.sel(band="green")
             nir = ds.sel(band="nir")
             denom = green + nir
-            res["NDWI"] = xr.where(denom != 0, (green - nir) / denom, np.nan)
+            res["NDWI"] = xr.where(denom > 1e-6, (green - nir) / denom, np.nan)
 
-        return xr.Dataset(res)
+        indices_ds = xr.Dataset(res)
+        
+        # CRITICAL : On recopie le CRS de l'image source vers le nouveau Dataset
+        if ds.rio.crs:
+            indices_ds = indices_ds.rio.write_crs(ds.rio.crs)
+            
+        return indices_ds
 
     def _get_usable_timestamps(
         self,
@@ -93,45 +100,51 @@ class SentinelProcessor:
         keep_times = valid_ratio.time[valid_ratio > threshold].values
         return pd.to_datetime(keep_times)
 
-    def process_parcel(
+    def _get_processed_stack(
         self,
         items: pystac.ItemCollection,
-        row: pd.Series,
         bbox_utm: List[float],
         crs: CRS,
-        meta: Dict[str, str],
-    ) -> Optional[pd.DataFrame]:
+        filter_scl: bool = True,
+        geometry: Optional[Any] = None
+    ) -> Optional[xr.Dataset]:
         """
-        Traitement complet d'une parcelle : SCL -> Filtrage -> Indices.
+        Génère un stack d'indices traité (filtrage SCL, déduplication, correction d'offset).
         """
-        keep_times = self._get_usable_timestamps(items, bbox_utm, row.geometry, crs)
+        # 1. Déduplication des items
+        dedup_dict = {}
+        for item in items:
+            date_key = item.datetime.strftime("%Y-%m-%dT%H:%M:%S")
+            tile_key = item.properties.get("s2:mgrs_tile", "unknown")
+            key = f"{date_key}_{tile_key}"
+            is_boa = item.properties.get("earthsearch:boa_offset_applied", False)
+            if key not in dedup_dict:
+                dedup_dict[key] = item
+            else:
+                old_is_boa = dedup_dict[key].properties.get("earthsearch:boa_offset_applied", False)
+                if is_boa and not old_is_boa:
+                    dedup_dict[key] = item
+        
+        filtered_items = list(dedup_dict.values())
 
-        if len(keep_times) == 0:
-            print(f"Pas de données valides (SCL) pour la parcelle {row.get('id')}")
+        # 2. Filtrage SCL si demandé
+        if filter_scl and geometry is not None:
+            keep_times = self._get_usable_timestamps(pystac.ItemCollection(filtered_items), bbox_utm, geometry, crs)
+            if len(keep_times) == 0:
+                return None
+            
+            filtered_items = [
+                item for item in filtered_items
+                if any(np.abs((item.datetime.replace(tzinfo=None) - t.to_pydatetime().replace(tzinfo=None)).total_seconds()) < 1 
+                       for t in keep_times)
+            ]
+
+        if not filtered_items:
             return None
 
-        # Filtrage des items STAC pour ne charger que le nécessaire
-        selected_items = [
-            item
-            for item in items
-            if any(
-                np.abs(
-                    (
-                        item.datetime.replace(tzinfo=None)
-                        - t.to_pydatetime().replace(tzinfo=None)
-                    ).total_seconds()
-                )
-                < 1
-                for t in keep_times
-            )
-        ]
-
-        if not selected_items:
-            return None
-
-        # Chargement des bandes spectrales (10m) via Dask
+        # 3. Stacking
         stack = stackstac.stack(
-            selected_items,
+            filtered_items,
             bounds=bbox_utm,
             assets=["green", "red", "nir"],
             epsg=crs.to_epsg(),
@@ -141,11 +154,39 @@ class SentinelProcessor:
             chunksize=1024,
         ).rio.write_crs(crs)
 
-        # Extraction de la moyenne spatiale et calcul des indices
-        mean_bands = stack.rio.clip([row.geometry], crs).mean(dim=["x", "y"]).compute()
-        indices_ds = self._calculate_indices(mean_bands)
+        # 4. HARMONISATION DE L'OFFSET
+        # On rajoute 0.1 aux items où le BOA offset a été appliqué par le fournisseur
+        if "earthsearch:boa_offset_applied" in stack.coords:
+            # On applique la correction de manière vectorisée
+            offset_corr = xr.where(stack.coords["earthsearch:boa_offset_applied"], 0.1, 0.0)
+            stack = stack + offset_corr
+            
+        # Clipping de sécurité final (pas de réflectance négative)
+        stack = stack.where(stack >= 0, 0)
 
-        df = indices_ds.to_dataframe().reset_index()
+        return self._calculate_indices(stack)
+
+    def process_parcel(
+        self,
+        items: pystac.ItemCollection,
+        row: pd.Series,
+        bbox_utm: List[float],
+        crs: CRS,
+        meta: Dict[str, str],
+        filter_scl: bool = True
+    ) -> Optional[pd.DataFrame]:
+        """
+        Traitement complet d'une parcelle : SCL -> Filtrage -> Correction -> Indices.
+        """
+        indices_ds = self._get_processed_stack(items, bbox_utm, crs, filter_scl=filter_scl, geometry=row.geometry)
+        
+        if indices_ds is None:
+            return None
+
+        # Extraction de la moyenne spatiale
+        mean_ts = indices_ds.rio.clip([row.geometry], crs).mean(dim=["x", "y"]).compute()
+
+        df = mean_ts.to_dataframe().reset_index()
 
         # Injection des métadonnées
         df["parcel_id"] = row.get("id")
@@ -191,34 +232,13 @@ class SentinelProcessor:
             if not items:
                 continue
 
-            # --- DÉDUPLICATION ET HARMONISATION ---
-            dedup_dict = {}
-            for item in items:
-                date_key = item.datetime.strftime("%Y-%m-%dT%H:%M:%S")
-                tile_key = item.properties.get("s2:mgrs_tile", "unknown")
-                key = f"{date_key}_{tile_key}"
-                is_boa = item.properties.get("earthsearch:boa_offset_applied", False)
-                if key not in dedup_dict:
-                    dedup_dict[key] = item
-                else:
-                    old_is_boa = dedup_dict[key].properties.get(
-                        "earthsearch:boa_offset_applied", False
-                    )
-                    if is_boa and not old_is_boa:
-                        dedup_dict[key] = item
-
-            filtered_items = pystac.ItemCollection(list(dedup_dict.values()))
-            print(
-                f"Après déduplication : {len(filtered_items)} items uniques conservés."
-            )
-
             for idx, row in gdf_utm.iterrows():
                 if row.get("id") is None:
                     row["id"] = f"{gpkg_file.stem}_{idx}"
 
                 meta = {"source_file": gpkg_file.name, "date_range": folder_path.name}
                 res = self.process_parcel(
-                    filtered_items, row, gdf_utm.total_bounds.tolist(), utm_crs, meta
+                    items, row, gdf_utm.total_bounds.tolist(), utm_crs, meta
                 )
 
                 if res is not None:
@@ -235,8 +255,7 @@ class SentinelProcessor:
             return
 
         start_date, end_date = dates
-        catalog = pystac_client.Client.open(self.stac_url)
-
+        
         gpkgs = list(folder_path.glob("*.gpkg"))
         if not gpkgs:
             return
@@ -247,7 +266,7 @@ class SentinelProcessor:
         utm_crs = gdf_total.estimate_utm_crs()
         gdf_utm = gdf_total.to_crs(utm_crs)
 
-        search = catalog.search(
+        search = self.catalog.search(
             collections=[self.collection],
             bbox=gdf_total.to_crs("EPSG:4326").total_bounds.tolist(),
             datetime=f"{start_date}/{end_date}",
@@ -257,42 +276,20 @@ class SentinelProcessor:
         if not items:
             return
 
-        # Déduplication
-        dedup_dict = {}
-        for item in items:
-            date_key = item.datetime.strftime("%Y-%m-%dT%H:%M:%S")
-            tile_key = item.properties.get("s2:mgrs_tile", "unknown")
-            key = f"{date_key}_{tile_key}"
-            is_boa = item.properties.get("earthsearch:boa_offset_applied", False)
-            if key not in dedup_dict:
-                dedup_dict[key] = item
-            else:
-                old_is_boa = dedup_dict[key].properties.get(
-                    "earthsearch:boa_offset_applied", False
-                )
-                if is_boa and not old_is_boa:
-                    dedup_dict[key] = item
+        print(f"Préparation du cube Zarr pour {len(items)} items...")
+        
+        # On utilise le helper avec filter_scl=False pour avoir un cube complet
+        indices_ds = self._get_processed_stack(items, gdf_utm.total_bounds.tolist(), utm_crs, filter_scl=False)
 
-        unique_items = list(dedup_dict.values())
-
-        stack = stackstac.stack(
-            unique_items,
-            bounds=gdf_utm.total_bounds.tolist(),
-            assets=["green", "red", "nir"],
-            epsg=utm_crs.to_epsg(),
-            resolution=10,
-            dtype="float32",
-            fill_value=np.float32(np.nan),
-            chunksize=1024,
-        ).rio.write_crs(utm_crs)
-
-        indices_ds = self._calculate_indices(stack)
-
-        print(
-            f"Exportation du cube Zarr ({len(unique_items)} dates) vers : {output_path}..."
-        )
-        indices_ds.to_zarr(output_path, mode="w")
-        print("Exportation Zarr terminée.")
+        if indices_ds is not None:
+            # Nettoyage des coordonnées objets pour Zarr
+            # On ne garde que les coordonnées scalaires ou simples
+            to_drop = [c for c in indices_ds.coords if indices_ds.coords[c].dtype == object]
+            indices_ds = indices_ds.drop_vars(to_drop)
+            
+            print(f"Exportation du cube Zarr vers : {output_path}...")
+            indices_ds.to_zarr(output_path, mode="w")
+            print("Exportation Zarr terminée.")
 
     def close(self):
         """Ferme proprement le client Dask."""
